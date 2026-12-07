@@ -166,16 +166,61 @@ function ev(type, seq, data) { return { type, seq, data } }
 
 {
   const view = test.emptyView()
-  // fork 种子史：没有 end-seed 之前一律不该进面板
-  view.endSeedSeq = -1
-  test.foldSessionEvent(view, ev('session/end-seed', 40, {}))
+  // fork 切点：只有 inherited: true 的 end-seed 才是种子分界
+  test.foldSessionEvent(view, ev('session/end-seed', 40, { inherited: true }))
   test.foldSessionEvent(view, ev('user/message', 20, { content: [{ type: 'text', text: '种子里的话' }] }))
   test.foldSessionEvent(view, ev('user/message', 41, { source: { kind: 'user' }, content: [{ type: 'text', text: '什么是 SBRT？' }] }))
-  test.foldSessionEvent(view, ev('assistant/message', 42, { content: [{ type: 'text', text: '立体定向放疗。' }] }))
+  // DSH 0.2.x 的真实形状：正文在 data.message.content，reasoning 块不进正文
+  test.foldSessionEvent(view, ev('assistant/message', 42, {
+    message: { role: 'assistant', content: [{ type: 'reasoning', text: '先想一下' }, { type: 'text', text: '立体定向放疗。' }] }
+  }))
   test.foldSessionEvent(view, ev('user/message', 43, { source: { kind: 'plugin' }, content: [{ type: 'text', text: '注入的运行时上下文' }] }))
   assert.deepStrictEqual(Array.from(view.rows, r => r.role), ['user', 'assistant'])
   assert.strictEqual(view.rows[0].text, '什么是 SBRT？')
   assert.strictEqual(view.rows[1].text, '立体定向放疗。')
+}
+
+{
+  // 恢复标记（不带 inherited）不能移动分界线：重启后之前问过的轮次还得在
+  const view = test.emptyView()
+  view.endSeedSeq = 10
+  test.foldSessionEvent(view, ev('user/message', 12, { source: { kind: 'user' }, content: [{ type: 'text', text: '第一轮' }] }))
+  test.foldSessionEvent(view, ev('assistant/message', 13, {
+    message: { role: 'assistant', content: [{ type: 'text', text: '第一轮回答' }] }
+  }))
+  test.foldSessionEvent(view, ev('session/end-seed', 14, {}))
+  test.foldSessionEvent(view, ev('user/message', 16, { source: { kind: 'user' }, content: [{ type: 'text', text: '第二轮' }] }))
+  assert.strictEqual(view.endSeedSeq, 10, '恢复标记不该被当成 fork 切点')
+  assert.deepStrictEqual(Array.from(view.rows, r => r.text), ['第一轮', '第一轮回答', '第二轮'])
+}
+
+{
+  // 快照预扫描同样只认 inherited
+  const marker = test.emptyView()
+  test.foldSeedMarker(marker, ev('session/end-seed', 5, {}))
+  test.foldSeedMarker(marker, ev('session/end-seed', 7, { inherited: true }))
+  test.foldSeedMarker(marker, ev('session/end-seed', 9, {}))
+  assert.strictEqual(marker.endSeedSeq, 7)
+}
+
+{
+  // 扁平形状留作老版本回退
+  const view = test.emptyView()
+  test.foldSessionEvent(view, ev('assistant/message', 3, { content: [{ type: 'text', text: '旧形状' }] }))
+  assert.strictEqual(view.rows.length, 1)
+  assert.strictEqual(view.rows[0].text, '旧形状')
+}
+
+{
+  // settlement 必须收掉流式行：纯工具步没有正文，live 也不能留
+  const view = test.emptyView()
+  view.live = { text: '正在打字' }
+  const changed = test.foldSessionEvent(view, ev('assistant/message', 5, {
+    message: { role: 'assistant', content: [{ type: 'tool-call' }] }
+  }))
+  assert.strictEqual(changed, true)
+  assert.strictEqual(view.live, null)
+  assert.strictEqual(view.rows.length, 0)
 }
 
 {

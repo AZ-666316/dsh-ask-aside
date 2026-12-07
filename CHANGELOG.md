@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.1 — 2026-12-07
+
+修掉「旁支回答生成完就消失、重启后上一轮也没了」的三个折叠错误（DSH 0.2.x 下 100% 复现）。
+
+- **回答不再消失**：`assistant/message` 的正文在 `data.message.content`，插件原来读的是扁平 `data.content`（DSH 0.1 的形状），于是永远折成空行；`turn/end` 再把流式行清掉，面板就只剩问题。现在按 `data.message.content` 读、`data.content` 保留回退，并且每次 settlement 都收掉流式行（纯工具步、空回答也不会残留）。
+- **重启后历史还在**：`session/end-seed` 只有带 `inherited: true` 的才是 fork 种子切点；DSH 恢复会话（重启、`在会话中打开`）会补一条普通 `session/end-seed {}`，原来被当成新切点，等于把之前所有轮次都当种子史藏掉。
+- **长旁支重开不再整页空白**：快照是连续切片，窗口里没有切点就说明窗口起点在切点之后、整页都是自己的消息；删掉原来 `hasMore && endSeedSeq < 0` 就整页丢弃的启发式。
+- 测试：`smoke-test.cjs` 的折叠夹具改成 DSH 0.2.x 的真实嵌套形状，并新增「恢复标记不移动切点」「快照预扫描只认 inherited」「settlement 收流式行」「老扁平形状回退」四组断言。
+- 说明：`render-test.cjs` 依赖作者本机的 `D:\大肥鱼工作区\dsh-plugins\patches\render-harness`，本机跑不了，本次未执行；本次改动不涉及渲染层。
+
 ## 1.1.0 — 2026-11-16
 
 第四个能力：**主动汇报**。主对话跑长任务时，「问答」面板顶部直接显示进度，不用切回主对话翻。
