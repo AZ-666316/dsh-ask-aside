@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0 — 2026-12-11
+
+第六个能力：**留在列表**。旁支问答不再只能靠「在会话中打开」追回来——面板里点一下，它就回到左侧会话列表当普通会话保留，同时面板里照旧接着它聊；而且此后不会被「新对话」/关面板的宽限清理归档销毁，重启后仍在左栏。
+
+- **「留在列表」按钮**：面板顶部新增；把这条旁支的 id 记进映射的 `released`，不再给它注入 `display:none` 的隐藏规则，左栏立刻出现这一行（可搜索、可改名、可归档、可续聊）。释放后按钮变成禁用的「已留在列表」，再点不会重复请求。
+- **不再被自动销毁**：1.1.x 里「新对话」和面板关闭后的 10 分钟宽限会把没留下的旁支归档；点过「留在列表」的会跳过销毁，旁支本身还是这条主对话的旁支，再问还是接着它聊。
+- **宿主新增路由** `POST /dsh-ask-aside/api/release`（`{ parent, side }`）：沿用 1.1.1 的安全边界（`isTrustedRequest` / `isJsonRequest` / `isSessionId` 白名单 / `pruneMap` / `MAX_RELEASED = 32`），返回完整映射供客户端对齐；`POST /map` 换侧线时保留 `released`；`GET /map` 读回时同样保留。旧映射文件没有 `released` 字段照常读，第一次释放时补上。
+- **失败可见**：释放请求失败会回滚本地隐藏规则与按钮状态，不会让人以为已经留住了。
+- 测试：`smoke-test.cjs` 加「隐藏规则尊重 released / `markReleased` 幂等 / `isSideReleased` / store 记 `sideReleased`」断言；新增 `host-test.cjs`（真实 `apply()` + 假 `webServer`：映射落盘、释放标记、换侧线保留释放、跨站 403 / 非 JSON 415 / 坏 id 400）；`render-test.cjs` 覆盖「有旁支 → 点留在列表 → 调 release → 隐藏 CSS 移除 → 按钮变已留在列表」，并支持用 `DSH_RENDER_HARNESS` 指向本机的 react/jsdom 目录。
+
 ## 1.1.12 — 2026-12-09
 
 - 旁支销毁的 10 分钟宽限计时器不再把宿主进程吊住（`timer.unref()`）：`node render-test.cjs`

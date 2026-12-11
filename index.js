@@ -11,6 +11,9 @@
  *   GET  /dsh-ask-aside/api/status        插件状态
  *   GET  /dsh-ask-aside/api/map           读取映射
  *   POST /dsh-ask-aside/api/map           写入一条映射 { parent, side, strategy, retired? }
+ *   POST /dsh-ask-aside/api/release       把侧线「留在列表」{ parent, side }：
+ *                                         记进映射的 released（隐藏规则跳过它，也不再自动销毁），
+ *                                         返回完整映射供客户端对齐。
  *   GET  /dsh-ask-aside/api/progress?session=<id>
  *                                         读 $DSH_HOME/dsh-progress.json（agent 上报的任务进度），
  *                                         按会话过滤并丢掉过期数据。面板顶部的进度条带用它；
@@ -44,6 +47,8 @@ const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/
 const MAX_ENTRIES = 512
 /** 一条映射里最多记多少条退休 id。 */
 const MAX_RETIRED = 32
+/** 一条映射里最多记多少条「留在列表」的 id（只增不删，所以同样要有上限）。 */
+const MAX_RELEASED = 32
 
 function version() {
   try {
@@ -79,11 +84,16 @@ function readMap() {
       const retired = Array.isArray(value.retired)
         ? value.retired.filter((id) => isSessionId(id)).slice(-MAX_RETIRED)
         : []
+      // 用户点过「留在列表」的侧线：这些 id 不再算进隐藏规则，也不再被自动销毁。
+      const released = Array.isArray(value.released)
+        ? value.released.filter((id) => isSessionId(id)).slice(-MAX_RELEASED)
+        : []
       map[parent] = {
         side,
         strategy: value.strategy === 'quote' ? 'quote' : 'inherit',
         at: typeof value.at === 'number' ? value.at : 0,
-        ...(retired.length > 0 ? { retired } : {})
+        ...(retired.length > 0 ? { retired } : {}),
+        ...(released.length > 0 ? { released } : {})
       }
     }
     return map
@@ -470,8 +480,22 @@ async function hardenSide(ctx, sessionId) {
  * `agent/pre-step` 闸门会读它——归档之后任何唤醒都进不来，等于彻底停摆），
  * 顺手把映射里指向它的条目一起清掉。
  */
+/** 这个 id 是否被某个主对话标成了 released（「留在列表」）。 */
+function releasedInMap(map, sessionId) {
+  for (const entry of Object.values(map)) {
+    if (Array.isArray(entry.released) && entry.released.indexOf(sessionId) !== -1) return true
+  }
+  return false
+}
+
 async function retireSide(ctx, sessionId) {
   const result = { archived: false, detached: false, mapCleared: false }
+  // 「留在列表」的旁支不归档：多窗口时别的客户端可能还拿着旧映射，
+  // 这条硬约束放在宿主侧，客户端漏判也不会把用户留下的会话归档掉。
+  if (releasedInMap(readMap(), sessionId)) {
+    result.skipped = 'released'
+    return result
+  }
   result.detached = await detachFromWorkspaces(ctx, sessionId)
   const registry = service(ctx, 'workspaceRegistry')
   if (registry !== undefined && typeof registry.archiveSession === 'function') {
@@ -625,14 +649,51 @@ export function apply(ctx) {
           const retired = new Set(previous && Array.isArray(previous.retired) ? previous.retired : [])
           if (previous && previous.side !== side) retired.add(previous.side)
           retired.delete(side)
+          // 换侧线不撤销用户点过的「留在列表」：那是对某条会话的决定，不是当前侧线的属性。
+          const released = new Set(previous && Array.isArray(previous.released) ? previous.released : [])
           map[parent] = {
             side,
             strategy: payload.strategy === 'quote' ? 'quote' : 'inherit',
             at: Date.now(),
-            ...(retired.size > 0 ? { retired: Array.from(retired).slice(-MAX_RETIRED) } : {})
+            ...(retired.size > 0 ? { retired: Array.from(retired).slice(-MAX_RETIRED) } : {}),
+            ...(released.size > 0 ? { released: Array.from(released).slice(-MAX_RELEASED) } : {})
           }
           writeMap(pruneMap(map))
           send(res, 200, { ok: true, entry: map[parent] })
+          return
+        }
+
+        if (url.pathname === `${ROUTE}/release` && method === 'POST') {
+          if (!isJsonRequest(req)) {
+            send(res, 415, { ok: false, error: 'json-required' })
+            return
+          }
+          const raw = await readBody(req)
+          let payload
+          try {
+            payload = JSON.parse(raw === '' ? '{}' : raw)
+          } catch {
+            send(res, 400, { ok: false, error: 'bad-json' })
+            return
+          }
+          const parent = payload && payload.parent
+          const side = payload && payload.side
+          if (!isSessionId(parent) || !isSessionId(side)) {
+            send(res, 400, { ok: false, error: 'invalid-session-id' })
+            return
+          }
+          const map = pruneMap(readMap())
+          const entry = map[parent]
+          // 没有映射说明这条侧线本来就没被藏（比如映射被删过），直接回成功即可。
+          if (entry !== undefined) {
+            const released = new Set(Array.isArray(entry.released) ? entry.released : [])
+            released.add(side)
+            entry.released = Array.from(released).slice(-MAX_RELEASED)
+            map[parent] = entry
+            writeMap(pruneMap(map))
+          }
+          // 回完整映射：客户端据此对齐本地缓存（多窗口/被别处改过也能收回来）。
+          send(res, 200, { ok: true, map })
           return
         }
 
