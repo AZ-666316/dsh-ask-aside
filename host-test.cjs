@@ -118,6 +118,15 @@ async function main() {
 
     const released = await call('POST', '/dsh-ask-aside/api/release', { parent: 'p1', side: 's2' })
     assert.deepStrictEqual(Array.from(released.json.map.p1.released), ['s1', 's2'])
+
+    // 宿主侧兜底：已经「留在列表」的旁支，即使别的客户端（旧映射）请求 retire 也不归档。
+    const retired = await call('POST', '/dsh-ask-aside/api/side', { sessionId: 's1', action: 'retire' })
+    assert.strictEqual(retired.status, 200)
+    assert.strictEqual(retired.json.ok, true)
+    assert.strictEqual(retired.json.skipped, 'released')
+    assert.strictEqual(retired.json.archived, false)
+    const stillThere = await call('GET', '/dsh-ask-aside/api/map')
+    assert.deepStrictEqual(Array.from(stillThere.json.map.p1.released), ['s1', 's2'], '不归档也不清映射')
   }
 
   /* ---- 5. 安全边界与无映射释放 ---- */

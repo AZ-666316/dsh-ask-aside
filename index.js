@@ -480,8 +480,22 @@ async function hardenSide(ctx, sessionId) {
  * `agent/pre-step` 闸门会读它——归档之后任何唤醒都进不来，等于彻底停摆），
  * 顺手把映射里指向它的条目一起清掉。
  */
+/** 这个 id 是否被某个主对话标成了 released（「留在列表」）。 */
+function releasedInMap(map, sessionId) {
+  for (const entry of Object.values(map)) {
+    if (Array.isArray(entry.released) && entry.released.indexOf(sessionId) !== -1) return true
+  }
+  return false
+}
+
 async function retireSide(ctx, sessionId) {
   const result = { archived: false, detached: false, mapCleared: false }
+  // 「留在列表」的旁支不归档：多窗口时别的客户端可能还拿着旧映射，
+  // 这条硬约束放在宿主侧，客户端漏判也不会把用户留下的会话归档掉。
+  if (releasedInMap(readMap(), sessionId)) {
+    result.skipped = 'released'
+    return result
+  }
   result.detached = await detachFromWorkspaces(ctx, sessionId)
   const registry = service(ctx, 'workspaceRegistry')
   if (registry !== undefined && typeof registry.archiveSession === 'function') {
