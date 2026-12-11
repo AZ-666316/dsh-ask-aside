@@ -166,9 +166,9 @@ function ev(type, seq, data) { return { type, seq, data } }
 
 {
   const view = test.emptyView()
-  // fork 种子史：没有 end-seed 之前一律不该进面板
+  // fork 种子史：只有 inherited 切点之前的内容不该进面板
   view.endSeedSeq = -1
-  test.foldSessionEvent(view, ev('session/end-seed', 40, {}))
+  test.foldSessionEvent(view, ev('session/end-seed', 40, { inherited: true }))
   test.foldSessionEvent(view, ev('user/message', 20, { content: [{ type: 'text', text: '种子里的话' }] }))
   test.foldSessionEvent(view, ev('user/message', 41, { source: { kind: 'user' }, content: [{ type: 'text', text: '什么是 SBRT？' }] }))
   test.foldSessionEvent(view, ev('assistant/message', 42, { content: [{ type: 'text', text: '立体定向放疗。' }] }))
@@ -176,6 +176,27 @@ function ev(type, seq, data) { return { type, seq, data } }
   assert.deepStrictEqual(Array.from(view.rows, r => r.role), ['user', 'assistant'])
   assert.strictEqual(view.rows[0].text, '什么是 SBRT？')
   assert.strictEqual(view.rows[1].text, '立体定向放疗。')
+}
+
+{
+  // 恢复标记：DSH 重启 /「在会话中打开」补的普通 session/end-seed 不是 fork 切点，
+  // 不能把这之前问过的轮次都划进种子史藏掉（否则恢复一次旧轮次全不见）。
+  const view = test.emptyView()
+  test.foldSessionEvent(view, ev('session/end-seed', 10, { inherited: true }))
+  test.foldSessionEvent(view, ev('user/message', 12, { source: { kind: 'user' }, content: [{ type: 'text', text: '第一轮' }] }))
+  test.foldSessionEvent(view, ev('assistant/message', 13, { message: { role: 'assistant', content: [{ type: 'text', text: '第一轮回答' }] } }))
+  test.foldSessionEvent(view, ev('session/end-seed', 14, {}))
+  test.foldSessionEvent(view, ev('user/message', 16, { source: { kind: 'user' }, content: [{ type: 'text', text: '第二轮' }] }))
+  assert.strictEqual(view.endSeedSeq, 10, '恢复标记不该被当成 fork 切点')
+  assert.deepStrictEqual(Array.from(view.rows, r => r.text), ['第一轮', '第一轮回答', '第二轮'])
+}
+
+{
+  // isForkCut 的判定面收窄到「inherited: true 的 end-seed」
+  assert.strictEqual(test.isForkCut(ev('session/end-seed', 5, {})), false)
+  assert.strictEqual(test.isForkCut(ev('session/end-seed', 5, { inherited: true })), true)
+  assert.strictEqual(test.isForkCut(ev('session/end-seed', 5, { inherited: false })), false)
+  assert.strictEqual(test.isForkCut(ev('user/message', 5, { inherited: true })), false)
 }
 
 {
